@@ -1841,3 +1841,313 @@ end)
 touchControls.Visible = UIS.TouchEnabled and running
 updateHud()
 updateAdvancedHud()
+
+
+-- ============================================================================
+-- SOURCE PARITY PORT — ULTRA MINI SHIPS
+-- Ported from src/ultra-mini-ships.js (orbit, burst laser, chained Ultra beams).
+-- ============================================================================
+local MINI_MAX_LEVEL = 5
+local MINI_POINT_COST = 3000
+local MINI_MAX_CONNECTIONS = 20
+local MINI_COOLDOWN = 20
+local MINI_SHOT_INTERVAL = 3
+local MINI_SHOT_DURATION = 0.5
+local MINI_STOP_DURATION = 0.7
+local MINI_NORMAL_DPS = 300
+local MINI_ULTRA_DPS = 300
+local MINI_ORBIT_X = 112
+local MINI_ORBIT_Y = 72
+local MINI_ORBIT_SPEED = 0.72
+local MINI_CHAIN_INTERVAL = 0.4
+
+type MiniBeam = {target: any, connectedAt: number, line: Frame}
+type MiniShip = {
+    angle: number, x: number, y: number, ui: TextLabel,
+    fireStartedAt: number, nextShotAt: number, stopUntil: number,
+    burstTarget: any?, beams: {MiniBeam}, chainAt: number,
+    lastImpact: Vector2?
+}
+local miniShips: {MiniShip} = {}
+local miniModeActive = false
+local miniConnections = 0
+local miniCooldownUntil = 0
+local miniLastUpdate = os.clock()
+
+local function miniMakeLine(): Frame
+    local line = Instance.new("Frame")
+    line.Name = "UltraMiniBeam"
+    line.AnchorPoint = Vector2.new(0, 0.5)
+    line.BorderSizePixel = 0
+    line.BackgroundColor3 = Color3.fromRGB(90, 245, 255)
+    line.Size = UDim2.fromOffset(1, 4)
+    line.Visible = false
+    line.ZIndex = 70
+    line.Parent = arena
+    return line
+end
+
+local function miniSetLine(line: Frame, x1: number, y1: number, x2: number, y2: number, color: Color3, width: number)
+    local dx, dy = x2 - x1, y2 - y1
+    local length = math.sqrt(dx * dx + dy * dy)
+    line.Position = UDim2.fromOffset(x1, y1)
+    line.Size = UDim2.fromOffset(length, width)
+    line.Rotation = math.deg(math.atan2(dy, dx))
+    line.BackgroundColor3 = color
+    line.Visible = length > 1
+end
+
+local function miniNearestTarget(x: number, y: number, excluded: {[any]: boolean}?): any?
+    local best = nil
+    local bestDistance = math.huge
+    for _, list in ipairs({enemies, meteors}) do
+        for _, target in ipairs(list) do
+            if target and target.hp > 0 and not (excluded and excluded[target]) then
+                local dx, dy = target.x - x, target.y - y
+                local d = dx * dx + dy * dy
+                if d < bestDistance then
+                    best, bestDistance = target, d
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function miniRemoveTarget(target: any)
+    for _, list in ipairs({enemies, meteors}) do
+        for i = #list, 1, -1 do
+            if list[i] == target then
+                if target.ui then target.ui:Destroy() end
+                table.remove(list, i)
+                if list == enemies then
+                    addKill(false)
+                else
+                    addKill(true)
+                end
+                return
+            end
+        end
+    end
+end
+
+local function miniEnsureShipCount()
+    while #miniShips < math.min(MINI_MAX_LEVEL, ultraMiniShipLevel) do
+        local index = #miniShips
+        local label = Instance.new("TextLabel")
+        label.Name = "UltraMiniShip"
+        label.BackgroundTransparency = 1
+        label.Size = UDim2.fromOffset(30, 30)
+        label.AnchorPoint = Vector2.new(0.5, 0.5)
+        label.Text = "🛸"
+        label.TextSize = 24
+        label.ZIndex = 65
+        label.Parent = arena
+        table.insert(miniShips, {
+            angle = (math.pi * 2 * index) / math.max(1, ultraMiniShipLevel),
+            x = ship.Position.X.Offset, y = ship.Position.Y.Offset,
+            ui = label, fireStartedAt = 0, nextShotAt = os.clock() + 1 + index * .35,
+            stopUntil = 0, burstTarget = nil, beams = {}, chainAt = 0,
+            lastImpact = nil,
+        })
+    end
+    for i, mini in ipairs(miniShips) do
+        mini.angle = mini.angle or ((math.pi * 2 * (i - 1)) / math.max(1, #miniShips))
+    end
+end
+
+local function miniFinishUltraMode()
+    miniModeActive = false
+    ultraActive = false
+    miniCooldownUntil = os.clock() + MINI_COOLDOWN
+    ultraCooldownUntil = math.max(ultraCooldownUntil, os.clock() + 15)
+    miniConnections = 0
+    for _, mini in ipairs(miniShips) do
+        for _, beam in ipairs(mini.beams) do beam.line:Destroy() end
+        mini.beams = {}
+        mini.chainAt = 0
+    end
+    message("ULTRA MINI SHIP: 20 BEAMS CONNECTED")
+    updateHud()
+end
+
+local function miniConnectNext(mini: MiniShip, now: number, impact: Vector2?)
+    if not miniModeActive or miniConnections >= MINI_MAX_CONNECTIONS then return end
+    local excluded: {[any]: boolean} = {}
+    for _, beam in ipairs(mini.beams) do
+        if beam.target and beam.target.hp > 0 then excluded[beam.target] = true end
+    end
+    local origin = impact or mini.lastImpact or Vector2.new(mini.x, mini.y)
+    local target = miniNearestTarget(origin.X, origin.Y, excluded)
+    if not target then return end
+    local line = miniMakeLine()
+    table.insert(mini.beams, {target = target, connectedAt = now, line = line})
+    mini.lastImpact = nil
+    miniConnections += 1
+    mini.chainAt = now + MINI_CHAIN_INTERVAL
+    if miniConnections >= MINI_MAX_CONNECTIONS then miniFinishUltraMode() end
+end
+
+local function updateUltraMiniShips(dt: number)
+    if not running or gameOver then return end
+    miniEnsureShipCount()
+    local now = os.clock()
+    local px, py = ship.Position.X.Offset, ship.Position.Y.Offset
+    for _, mini in ipairs(miniShips) do
+        if now >= mini.stopUntil then mini.angle += MINI_ORBIT_SPEED * dt end
+        mini.x = px + math.cos(mini.angle) * MINI_ORBIT_X
+        mini.y = py + math.sin(mini.angle) * MINI_ORBIT_Y
+        mini.ui.Position = UDim2.fromOffset(mini.x, mini.y)
+        mini.ui.Rotation = math.deg(mini.angle) + 90
+        mini.ui.Visible = true
+
+        if miniModeActive and ultraActive then
+            local brokenImpact = nil
+            for i = #mini.beams, 1, -1 do
+                local beam = mini.beams[i]
+                local target = beam.target
+                if not target or target.hp <= 0 then
+                    if target then brokenImpact = Vector2.new(target.x, target.y) end
+                    beam.line:Destroy()
+                    table.remove(mini.beams, i)
+                else
+                    target.hp -= MINI_ULTRA_DPS * dt
+                    miniSetLine(beam.line, mini.x, mini.y, target.x, target.y,
+                        Color3.fromHSV((now * .45 + i * .09) % 1, 1, 1), 4)
+                    if target.hp <= 0 then
+                        brokenImpact = Vector2.new(target.x, target.y)
+                        miniRemoveTarget(target)
+                        beam.line:Destroy()
+                        table.remove(mini.beams, i)
+                    end
+                end
+            end
+            if brokenImpact then
+                mini.lastImpact = brokenImpact
+                miniConnectNext(mini, now, brokenImpact)
+            elseif now >= mini.chainAt and miniConnections < MINI_MAX_CONNECTIONS then
+                miniConnectNext(mini, now, mini.lastImpact)
+            end
+        else
+            for _, beam in ipairs(mini.beams) do beam.line.Visible = false end
+            if mini.burstTarget and mini.burstTarget.hp > 0 and now < mini.fireStartedAt + MINI_SHOT_DURATION then
+                mini.burstTarget.hp -= MINI_NORMAL_DPS * dt
+                local t = mini.burstTarget
+                local line = mini.beams[1] and mini.beams[1].line
+                if not line then
+                    line = miniMakeLine()
+                    mini.beams[1] = {target = t, connectedAt = now, line = line}
+                end
+                miniSetLine(line, mini.x, mini.y, t.x, t.y, Color3.fromRGB(90,245,255), 5)
+                if t.hp <= 0 then
+                    miniRemoveTarget(t)
+                    mini.burstTarget = nil
+                    line.Visible = false
+                end
+            else
+                if mini.beams[1] then mini.beams[1].line.Visible = false end
+                if now >= mini.fireStartedAt + MINI_SHOT_DURATION then mini.burstTarget = nil end
+            end
+            if now >= mini.nextShotAt and now >= mini.stopUntil then
+                local target = miniNearestTarget(mini.x, mini.y)
+                if target then
+                    mini.burstTarget = target
+                    mini.fireStartedAt = now
+                    mini.stopUntil = now + MINI_STOP_DURATION
+                    mini.nextShotAt = now + MINI_SHOT_INTERVAL
+                else
+                    mini.nextShotAt = now + .25
+                end
+            end
+        end
+    end
+end
+
+local function toggleUltraMiniMode()
+    if ultraMiniShipLevel <= 0 then
+        message("UNLOCK ULTRA MINI SHIP FIRST")
+        return
+    end
+    if miniModeActive then
+        miniModeActive = false
+        ultraActive = false
+        miniCooldownUntil = os.clock() + MINI_COOLDOWN
+        for _, mini in ipairs(miniShips) do
+            for _, beam in ipairs(mini.beams) do beam.line:Destroy() end
+            mini.beams = {}
+        end
+        message("ULTRA MINI SHIP MODE ENDED")
+        return
+    end
+    if os.clock() < miniCooldownUntil or ultraPoints < MINI_POINT_COST then
+        message("ULTRA MINI SHIP RECHARGING")
+        return
+    end
+    ultraPoints -= MINI_POINT_COST
+    miniConnections = 0
+    miniModeActive = true
+    ultraActive = true
+    for _, mini in ipairs(miniShips) do
+        for _, beam in ipairs(mini.beams) do beam.line:Destroy() end
+        mini.beams = {}
+        mini.chainAt = os.clock()
+    end
+    message("ULTRA MINI SHIP MODE ACTIVATED")
+    updateHud()
+end
+
+table.insert(upgrades, {
+    id = "ultraMiniShip", name = "ULTRA MINI SHIP",
+    desc = "Add a permanent orbiting mini ship. Each level adds one ship.",
+    icon = "🛸", rarity = "ULTRA", color = C.purple,
+    apply = function()
+        ultraMiniShipLevel = math.min(MINI_MAX_LEVEL, ultraMiniShipLevel + 1)
+        miniEnsureShipCount()
+    end,
+})
+
+-- Exact rarity probability progression from src/luck.js.
+local ORIGINAL_RARITY_ORDER = {"COMMON", "RARE", "EPIC", "LEGENDARY", "AMAZING", "ULTRA"}
+local ORIGINAL_RARITY_CHANCES = {
+    {55,25,12,5,2.5,.5}, {53,24.87,12.53,5.8,3,.8},
+    {51,24.73,13.07,6.6,3.5,1.1}, {49,24.6,13.6,7.4,4,1.4},
+    {47,24.47,14.13,8.2,4.5,1.7}, {45,24.33,14.67,9,5,2},
+    {43,24.2,15.2,9.8,5.5,2.3}, {41,24.07,15.73,10.6,6,2.6},
+    {39,23.93,16.27,11.4,6.5,2.9}, {37,23.8,16.8,12.2,7,3.2},
+    {35,23.67,17.33,13,7.5,3.5}, {33,23.53,17.87,13.8,8,3.8},
+    {31,23.4,18.4,14.6,8.5,4.1}, {29,23.27,18.93,15.4,9,4.4},
+    {27,23.13,19.47,16.2,9.5,4.7}, {25,23,20,17,10,5},
+}
+local function getOriginalRarityChances(luck: number)
+    local index = math.clamp(math.floor(tonumber(luck) or 0), 0, 15) + 1
+    local row = ORIGINAL_RARITY_CHANCES[index]
+    local out = {}
+    for i, rarity in ipairs(ORIGINAL_RARITY_ORDER) do out[rarity] = row[i] end
+    return out
+end
+
+-- Exact Deadly Loot probability and reward scaling from src/deadly-loot.js.
+local function getOriginalDeadlyLootLevelStats(cardLevel: number)
+    local lv = math.clamp(math.floor(tonumber(cardLevel) or 1), 1, 9)
+    local step = lv - 1
+    return {
+        level = lv, rageSeconds = 10 + step * 2.5,
+        xp = 1000 + step * 250, shotgunAmmo = 30 + step * 5,
+        rpgAmmo = 5 + step * 2,
+    }
+end
+local function getOriginalDeadlyLootChance(cardLevel: number, luck: number, doubled: boolean, boss: boolean)
+    local steps = math.clamp(math.floor(tonumber(cardLevel) or 1) - 1, 0, 8)
+    local luckBonus = math.max(0, math.floor(tonumber(luck) or 0))
+    local base = doubled and .01 or .04
+    local cardBonus = steps * (doubled and .00125 or .005)
+    local luckAdd = luckBonus * (doubled and .000625 or .0025)
+    return (base + cardBonus + luckAdd) * (boss and 2 or 1)
+end
+
+-- Keep the mini ships updated independently of the main frame loop.
+RunService.RenderStepped:Connect(function(dt)
+    if running and not paused and not gameOver and not levelUpOpen then
+        updateUltraMiniShips(math.min(dt, .05))
+    end
+end)
