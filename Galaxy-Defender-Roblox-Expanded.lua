@@ -11,6 +11,43 @@ local TweenService = game:GetService("TweenService")
 
 local player = Players.LocalPlayer
 local rng = Random.new()
+
+-- FORCE A PURE 2D PRESENTATION: hide the Roblox avatar and local 3D map.
+-- This script must be a LocalScript; the game itself is rendered entirely in ScreenGui.
+local camera = workspace.CurrentCamera
+if camera then
+    camera.CameraType = Enum.CameraType.Scriptable
+    camera.CFrame = CFrame.new(0, 100000, 0) * CFrame.Angles(-math.pi/2, 0, 0)
+    camera.FieldOfView = 40
+end
+local function hideCharacter(character: Model)
+    for _, item in ipairs(character:GetDescendants()) do
+        if item:IsA("BasePart") then
+            item.LocalTransparencyModifier = 1
+            item.CastShadow = false
+        elseif item:IsA("Decal") or item:IsA("Texture") then
+            item.Transparency = 1
+        end
+    end
+end
+if player.Character then hideCharacter(player.Character) end
+player.CharacterAdded:Connect(function(character)
+    task.wait(.15)
+    hideCharacter(character)
+end)
+for _, item in ipairs(workspace:GetDescendants()) do
+    if item:IsA("BasePart") then
+        item.LocalTransparencyModifier = 1
+        item.CastShadow = false
+    end
+end
+workspace.DescendantAdded:Connect(function(item)
+    if item:IsA("BasePart") then
+        item.LocalTransparencyModifier = 1
+        item.CastShadow = false
+    end
+end)
+
 local oldGui = player:WaitForChild("PlayerGui"):FindFirstChild("GalaxyDefenderGui")
 if oldGui then oldGui:Destroy() end
 
@@ -44,7 +81,7 @@ local function stroke(parent: Instance, color: Color3, thickness: number?)
 	make("UIStroke", {Color=color, Thickness=thickness or 1.5, Transparency=.1}, parent)
 end
 
-local gui = make("ScreenGui", {Name="GalaxyDefenderGui", IgnoreGuiInset=true, ResetOnSpawn=false, ZIndexBehavior=Enum.ZIndexBehavior.Sibling}, player.PlayerGui)
+local gui = make("ScreenGui", {Name="GalaxyDefenderGui", IgnoreGuiInset=true, ResetOnSpawn=false, DisplayOrder=10000, ZIndexBehavior=Enum.ZIndexBehavior.Sibling}, player.PlayerGui)
 local arena = make("Frame", {Name="Arena", Size=UDim2.fromScale(1,1), BackgroundColor3=difficulty.bg, BorderSizePixel=0, ClipsDescendants=true}, gui)
 
 -- Procedural starfield (2D GUI, not a 3D Roblox character).
