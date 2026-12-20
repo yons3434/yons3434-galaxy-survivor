@@ -1880,6 +1880,9 @@ updateHud()
 updateAdvancedHud()
 
 
+-- Run this subsystem in its own function scope so Luau's 200-local
+-- register limit in the main LocalScript cannot stop compilation.
+task.spawn(function()
 -- ============================================================================
 -- SOURCE PARITY PORT — ULTRA MINI SHIPS
 -- Ported from src/ultra-mini-ships.js (orbit, burst laser, chained Ultra beams).
@@ -2213,6 +2216,11 @@ startBtn.MouseButton1Click:Connect(startGame)
 restartBtn.MouseButton1Click:Connect(startGame)
 
 
+
+end)
+
+-- Isolate the completion systems in a separate function scope as well.
+task.spawn(function()
 -- ============================================================================
 -- GALAXY DEFENDER GAMEPLAY COMPLETION PASS
 -- Enemy archetypes, target-bound status effects, mission board, armory and
@@ -2554,3 +2562,5 @@ UIS.InputBegan:Connect(function(input,processed)
 end)
 refreshMissions()
 refreshArmory()
+
+end)
