@@ -2231,6 +2231,7 @@ end
 -- Every projectile hit now feeds the actual card systems instead of leaving
 -- status-card variables disconnected from combat.
 local rawDamageTarget = damageTarget
+local chainLightningProcessing = false
 damageTarget = function(target: any, amount: number)
     if not target or not target.ui or not target.ui.Parent or (target.hp or 0)<=0 then return end
     local before=target.hp
@@ -2251,8 +2252,10 @@ damageTarget = function(target: any, amount: number)
         if burnLevel>0 and selectedWeapon~="Laser" and selectedWeapon~="Flamethrower" then
             applyOriginalBurn(target,false,amount)
         end
-        if chainLightningLevel>0 and rng:NextNumber()<math.min(.65,.12+chainLightningLevel*.08) then
+        if not chainLightningProcessing and chainLightningLevel>0 and rng:NextNumber()<math.min(.65,.12+chainLightningLevel*.08) then
+            chainLightningProcessing=true
             chainLightning(Vector2.new(target.x,target.y),target)
+            chainLightningProcessing=false
         end
     end
 end
@@ -2470,11 +2473,20 @@ local settingsClose=button(settingsPanel,"CLOSE",UDim2.fromOffset(130,34),UDim2.
 settingsClose.ZIndex=22
 settingsClose.Activated:Connect(function()
     settingsPanel.Visible=false
-    if not running then startPanel.Visible=true end
+    if running and not gameOver then
+        paused=false
+        pausePanel.Visible=true
+    else
+        startPanel.Visible=true
+    end
 end)
-local settingsButton=button(startPanel,"SETTINGS",UDim2.fromOffset(150,30),UDim2.new(.5,-75,1,-48),C.purple)
+local settingsButton=button(pausePanel,"SETTINGS",UDim2.fromOffset(150,34),UDim2.new(.5,-75,1,-48),C.purple)
 settingsButton.ZIndex=22
-settingsButton.Activated:Connect(function() startPanel.Visible=false; settingsPanel.Visible=true end)
+settingsButton.Activated:Connect(function()
+    pausePanel.Visible=false
+    settingsPanel.Visible=true
+    paused=true
+end)
 
 -- Avoid flooding the UI with floating damage text when reduced-effects mode is on.
 local rawFloatingText=floatingText
