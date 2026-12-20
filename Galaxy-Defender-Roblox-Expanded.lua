@@ -245,7 +245,7 @@ local function spawnEnemy(isBoss: boolean?)
 		local size=90
 		local ui=newEntity("Boss",size,Color3.fromRGB(180,25,65),w*.5,125,"circle")
 		activeBoss={ui=ui,x=w*.5,y=125,hp=(900+distance*.45)*difficulty.hp,maxHp=(900+distance*.45)*difficulty.hp,speed=105,boss=true,phase=1}
-		table.insert(enemies,activeBoss); stats.bosses+=1
+		table.insert(enemies,activeBoss)
 		message("⚠️ BOSS APPROACHING")
 		return
 	end
@@ -334,7 +334,7 @@ UIS.InputBegan:Connect(function(input,processed)
 	end
 end)
 UIS.InputEnded:Connect(function(input) pressed[input.KeyCode]=false end)
-startBtn.MouseButton1Click:Connect(startGame)
+-- Play is connected after all run-reset systems are declared.
 diffBtn.MouseButton1Click:Connect(function()
 	local names={"Easy","Normal","Hard","Super","Impossible"}
 	local i=table.find(names,difficultyName) or 2
@@ -348,7 +348,7 @@ resumeBtn.MouseButton1Click:Connect(togglePause)
 quitBtn.MouseButton1Click:Connect(function()
 	running=false; paused=false; pausePanel.Visible=false; startPanel.Visible=true
 end)
-restartBtn.MouseButton1Click:Connect(startGame)
+-- Restart is connected after all run-reset systems are declared.
 menuBtn.MouseButton1Click:Connect(function() gameOverPanel.Visible=false; startPanel.Visible=true end)
 
 local spawnTimer=0
@@ -2096,15 +2096,11 @@ local function toggleUltraMiniMode()
     updateHud()
 end
 
-table.insert(upgrades, {
-    id = "ultraMiniShip", name = "ULTRA MINI SHIP",
-    desc = "Add a permanent orbiting mini ship. Each level adds one ship.",
-    icon = "🛸", rarity = "ULTRA", color = C.purple,
-    apply = function()
-        ultraMiniShipLevel = math.min(MINI_MAX_LEVEL, ultraMiniShipLevel + 1)
-        miniEnsureShipCount()
-    end,
-})
+-- Ultra Mini Ship is already registered in the complete card pool.
+local miniModeButton = button(arena,"MINI SHIP MODE",UDim2.fromOffset(150,34),UDim2.new(1,-165,1,-168),C.purple)
+miniModeButton.TextSize = 12
+miniModeButton.Visible = false
+miniModeButton.MouseButton1Click:Connect(toggleUltraMiniMode)
 
 -- Exact rarity probability progression from src/luck.js.
 local ORIGINAL_RARITY_ORDER = {"COMMON", "RARE", "EPIC", "LEGENDARY", "AMAZING", "ULTRA"}
@@ -2151,3 +2147,30 @@ RunService.RenderStepped:Connect(function(dt)
         updateUltraMiniShips(math.min(dt, .05))
     end
 end)
+ 
+-- Finalize run lifecycle after all subsystems are declared.
+local previousStartGame = startGame
+startGame = function()
+    previousStartGame()
+    for _, mini in ipairs(miniShips) do
+        for _, beam in ipairs(mini.beams) do
+            if beam.line and beam.line.Parent then beam.line:Destroy() end
+        end
+        if mini.ui and mini.ui.Parent then mini.ui:Destroy() end
+    end
+    table.clear(miniShips)
+    miniModeActive = false
+    miniConnections = 0
+    miniCooldownUntil = 0
+    miniModeButton.Visible = ultraMiniShipLevel > 0
+    updateAdvancedHud()
+end
+
+miniModeButton.Visible = ultraMiniShipLevel > 0
+UIS.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == Enum.KeyCode.M then toggleUltraMiniMode() end
+end)
+
+startBtn.MouseButton1Click:Connect(startGame)
+restartBtn.MouseButton1Click:Connect(startGame)
