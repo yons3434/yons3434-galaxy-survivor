@@ -2174,3 +2174,334 @@ end)
 
 startBtn.MouseButton1Click:Connect(startGame)
 restartBtn.MouseButton1Click:Connect(startGame)
+
+
+-- ============================================================================
+-- GALAXY DEFENDER GAMEPLAY COMPLETION PASS
+-- Enemy archetypes, target-bound status effects, mission board, armory and
+-- practical settings. All systems are native Luau and stay in this LocalScript.
+-- ============================================================================
+local originalSpawnEnemy = spawnEnemy
+local enemyArchetypes = {
+    {id="SCOUT", hp=.55, speed=1.75, color=Color3.fromRGB(255,105,90), size=.82, score=1.2},
+    {id="TANK", hp=3.2, speed=.48, color=Color3.fromRGB(130,75,190), size=1.48, score=2.4},
+    {id="SPLITTER", hp=1.25, speed=.85, color=Color3.fromRGB(255,170,55), size=1.12, score=1.6},
+    {id="BOMBER", hp=1.05, speed=1.15, color=Color3.fromRGB(255,65,65), size=1.05, score=1.7},
+    {id="SNIPER", hp=.8, speed=.7, color=Color3.fromRGB(75,190,255), size=.92, score=1.8},
+    {id="PHANTOM", hp=.7, speed=1.35, color=Color3.fromRGB(175,155,255), size=.9, score=2},
+    {id="MEDIC", hp=1.1, speed=.62, color=Color3.fromRGB(80,255,155), size=1.05, score=2},
+    {id="HUNTER", hp=1.45, speed=1.25, color=Color3.fromRGB(255,210,65), size=1.15, score=2.2},
+}
+spawnEnemy = function(isBoss: boolean?)
+    originalSpawnEnemy(isBoss)
+    if isBoss then
+        if activeBoss then
+            activeBoss.archetype="OVERLORD"
+            activeBoss.maxHp=(1100+distance*.62)*difficulty.hp
+            activeBoss.hp=activeBoss.maxHp
+            activeBoss.attackPattern=1
+            activeBoss.summonAt=os.clock()+7
+            activeBoss.radius=48
+        end
+        return
+    end
+    local enemy=enemies[#enemies]
+    if not enemy or enemy.boss then return end
+    local archetype=enemyArchetypes[rng:NextInteger(1,#enemyArchetypes)]
+    enemy.archetype=archetype.id
+    enemy.hp*=archetype.hp
+    enemy.maxHp=enemy.hp
+    enemy.speed*=archetype.speed
+    enemy.scoreMultiplier=archetype.score
+    enemy.radius*=archetype.size
+    enemy.size=(enemy.ui.AbsoluteSize.X)*archetype.size
+    enemy.ui.Size=UDim2.fromOffset(enemy.size,enemy.size)
+    enemy.ui.BackgroundColor3=archetype.color
+    enemy.ui.Rotation=0
+    enemy.specialTimer=os.clock()+rng:NextNumber(1.2,3.5)
+    enemy.baseSpeed=enemy.speed
+    local glyphs={SCOUT="»",TANK="▣",SPLITTER="✣",BOMBER="✹",SNIPER="⌖",PHANTOM="◇",MEDIC="+",HUNTER="◆"}
+    local mark=make("TextLabel",{
+        Name="ArchetypeMark",Size=UDim2.fromScale(1,1),BackgroundTransparency=1,
+        Text=glyphs[archetype.id] or "•",TextColor3=C.white,TextSize=math.max(12,math.floor(enemy.size*.42)),
+        Font=Enum.Font.GothamBlack,ZIndex=enemy.ui.ZIndex+1,
+    },enemy.ui)
+end
+
+-- Every projectile hit now feeds the actual card systems instead of leaving
+-- status-card variables disconnected from combat.
+local rawDamageTarget = damageTarget
+damageTarget = function(target: any, amount: number)
+    if not target or not target.ui or not target.ui.Parent or (target.hp or 0)<=0 then return end
+    local before=target.hp
+    rawDamageTarget(target,amount)
+    if target.hp and target.hp>0 and target.hp<before then
+        if poisonLevel>0 and rng:NextNumber()<math.min(.8,.18+poisonLevel*.08) then
+            applyStatus(target,"poison",math.huge,poisonLevel)
+        end
+        if freezeLevel>0 and rng:NextNumber()<math.min(.65,.08+freezeLevel*.07) then
+            applyStatus(target,"freeze",.7+freezeLevel*.22,.55)
+        end
+        if stunLevel>0 and rng:NextNumber()<math.min(.7,.1+stunLevel*.07) then
+            applyStatus(target,"stun",.35+stunLevel*.12,1)
+        end
+        if confusionLevel>0 and rng:NextNumber()<math.min(.75,.12+confusionLevel*.08) then
+            applyStatus(target,"confusion",1.5+confusionLevel*.4,1)
+        end
+        if burnLevel>0 and selectedWeapon~="Laser" and selectedWeapon~="Flamethrower" then
+            applyOriginalBurn(target,false,amount)
+        end
+        if chainLightningLevel>0 and rng:NextNumber()<math.min(.65,.12+chainLightningLevel*.08) then
+            chainLightning(Vector2.new(target.x,target.y),target)
+        end
+    end
+end
+
+-- Role-specific enemy behavior and a multi-pattern boss scheduler.
+local archetypeHeartbeat=0
+RunService.Heartbeat:Connect(function(dt)
+    if not running or paused or gameOver or levelUpOpen then return end
+    local now=os.clock()
+    archetypeHeartbeat+=dt
+    for i=#enemies,1,-1 do
+        local enemy=enemies[i]
+        if enemy and enemy.ui and enemy.ui.Parent and not enemy.boss then
+            local state=activeStatuses[enemy.ui]
+            local frozen=state and state.freezeUntil and state.freezeUntil>now
+            local stunned=state and state.stunUntil and state.stunUntil>now
+            if frozen or stunned then
+                enemy.speed=0
+            elseif enemy.baseSpeed then
+                enemy.speed=enemy.baseSpeed
+            end
+            if enemy.archetype=="PHANTOM" then
+                enemy.ui.BackgroundTransparency=.15+math.abs(math.sin(now*5))*.55
+            elseif enemy.archetype=="HUNTER" then
+                local p=ship.AbsolutePosition+ship.AbsoluteSize/2
+                if enemy.y>70 and enemy.y<arena.AbsoluteSize.Y-90 then
+                    local dx,dy=p.X-enemy.x,p.Y-enemy.y
+                    local d=math.sqrt(dx*dx+dy*dy)
+                    if d>1 then enemy.x+=dx/d*enemy.speed*.35*dt; enemy.y+=dy/d*enemy.speed*.35*dt end
+                end
+            elseif enemy.archetype=="MEDIC" and now>=(enemy.specialTimer or 0) then
+                enemy.specialTimer=now+2.5
+                for _,ally in ipairs(enemies) do
+                    if ally~=enemy and ally.ui and ally.ui.Parent and (ally.x-enemy.x)^2+(ally.y-enemy.y)^2<180^2 then
+                        ally.hp=math.min(ally.maxHp,ally.hp+ally.maxHp*.08)
+                        floatingText("+HEAL",ally.x,ally.y,C.green)
+                    end
+                end
+            elseif enemy.archetype=="SNIPER" and now>=(enemy.specialTimer or 0) then
+                enemy.specialTimer=now+2.2
+                local p=ship.AbsolutePosition+ship.AbsoluteSize/2
+                spawnEnemyProjectile(enemy.x,enemy.y,p.X,p.Y,2)
+            elseif enemy.archetype=="BOMBER" then
+                local p=ship.AbsolutePosition+ship.AbsoluteSize/2
+                if (enemy.x-p.X)^2+(enemy.y-p.Y)^2<95^2 then
+                    local x,y=enemy.x,enemy.y
+                    enemy.hp=0; enemy.ui:Destroy(); table.remove(enemies,i)
+                    table.insert(explosions,{x=x,y=y,radius=125,life=.45,damage=90*difficulty.hp})
+                    floatingText("BOMBER!",x,y,C.orange)
+                    if (x-p.X)^2+(y-p.Y)^2<125^2 then damagePlayer() end
+                end
+            elseif enemy.archetype=="SPLITTER" and enemy.hp<enemy.maxHp*.45 and not enemy.didSplit then
+                enemy.didSplit=true
+                for n=1,2 do
+                    local x=enemy.x+(n==1 and -22 or 22)
+                    local ui=newEntity("SplitterShard",18,Color3.fromRGB(255,190,70),x,enemy.y,"circle")
+                    table.insert(enemies,{ui=ui,x=x,y=enemy.y,hp=enemy.maxHp*.18,maxHp=enemy.maxHp*.18,
+                        speed=enemy.speed*1.5,radius=9,kind=8,archetype="SCOUT",baseSpeed=enemy.speed*1.5,
+                        shootTimer=99,scoreMultiplier=.5})
+                end
+            end
+        end
+    end
+    local boss=activeBoss
+    if boss and boss.ui and boss.ui.Parent then
+        if now>=(boss.summonAt or math.huge) then
+            boss.summonAt=now+8
+            for n=1,2 do
+                local x=math.clamp(boss.x+(n==1 and -95 or 95),35,arena.AbsoluteSize.X-35)
+                local ui=newEntity("BossGuard",30,Color3.fromRGB(220,45,110),x,boss.y+65,"circle")
+                table.insert(enemies,{ui=ui,x=x,y=boss.y+65,hp=boss.maxHp*.035,maxHp=boss.maxHp*.035,
+                    speed=145,radius=14,kind=7,archetype="SCOUT",baseSpeed=145,shootTimer=2})
+            end
+            message("BOSS SUMMONS GUARDS")
+        end
+        if now>=(boss.patternAt or 0) then
+            boss.patternAt=now+ (boss.phase==3 and 1.1 or 1.8)
+            local p=ship.AbsolutePosition+ship.AbsoluteSize/2
+            local count=boss.phase==3 and 9 or (boss.phase==2 and 7 or 5)
+            for n=1,count do
+                local angle=(math.pi*2*n/count)+(now*.4)
+                local targetX=boss.x+math.cos(angle)*300
+                local targetY=boss.y+math.sin(angle)*300
+                spawnEnemyProjectile(boss.x,boss.y,targetX,targetY,boss.phase==3 and 2 or 1)
+            end
+        end
+    end
+end)
+
+-- Mission board: three concrete objectives tracked during each run.
+local missionPanel,missionHeading=makeOverlayPanel("MissionBoard","MISSION BOARD",500,390)
+local missionRows={}
+local missionDefs={
+    {id="kills",title="CLEAR THE SECTOR",description="Destroy 50 enemy ships",goal=50,reward=500},
+    {id="rocks",title="METEOR MINER",description="Destroy 20 meteorites",goal=20,reward=350},
+    {id="distance",title="DEEP SPACE RUNNER",description="Travel 1,200 meters",goal=1200,reward=750},
+}
+for i,def in ipairs(missionDefs) do
+    local row=make("Frame",{Size=UDim2.new(1,-28,0,66),Position=UDim2.fromOffset(14,54+(i-1)*74),
+        BackgroundColor3=Color3.fromRGB(18,25,48),BorderSizePixel=0,ZIndex=21},missionPanel)
+    corner(row,9); stroke(row,C.ship,1)
+    local title=make("TextLabel",{Size=UDim2.new(.68,0,0,27),Position=UDim2.fromOffset(10,5),
+        BackgroundTransparency=1,Text=def.title,TextColor3=C.white,TextSize=14,Font=Enum.Font.GothamBold,
+        TextXAlignment=Enum.TextXAlignment.Left,ZIndex=22},row)
+    local desc=make("TextLabel",{Size=UDim2.new(.68,0,0,23),Position=UDim2.fromOffset(10,32),
+        BackgroundTransparency=1,Text=def.description,TextColor3=Color3.fromRGB(175,190,215),
+        TextSize=11,Font=Enum.Font.Gotham,ZIndex=22,TextXAlignment=Enum.TextXAlignment.Left},row)
+    local progress=make("TextLabel",{Size=UDim2.new(.3,-8,1,0),Position=UDim2.new(.7,0,0,0),
+        BackgroundTransparency=1,Text="0 / "..def.goal,TextColor3=C.gold,TextSize=14,
+        Font=Enum.Font.GothamBold,ZIndex=22},row)
+    missionRows[def.id]={progress=progress,definition=def}
+end
+local missionClose=button(missionPanel,"CLOSE",UDim2.fromOffset(130,34),UDim2.new(.5,-65,1,-44))
+missionClose.ZIndex=23
+missionClose.MouseButton1Click:Connect(function()
+    missionPanel.Visible=false
+    if not running then startPanel.Visible=true end
+end)
+local missionButton=button(startPanel,"MISSIONS",UDim2.fromOffset(150,34),UDim2.new(.5,-160,1,-88),C.gold)
+missionButton.ZIndex=22
+local armoryButton=button(startPanel,"ARMORY",UDim2.fromOffset(150,34),UDim2.new(.5,10,1,-88),C.blue)
+armoryButton.ZIndex=22
+missionButton.MouseButton1Click:Connect(function() startPanel.Visible=false; missionPanel.Visible=true end)
+
+local missionClaimed: {[string]: boolean}={}
+local function missionValue(id: string): number
+    if id=="kills" then return stats.enemies end
+    if id=="rocks" then return stats.meteors end
+    return math.floor(distance)
+end
+local function refreshMissions()
+    for id,row in pairs(missionRows) do
+        local value=math.min(row.definition.goal,missionValue(id))
+        row.progress.Text=tostring(value).." / "..tostring(row.definition.goal)
+        row.progress.TextColor3=value>=row.definition.goal and C.green or C.gold
+    end
+end
+local function claimMission(id: string)
+    local row=missionRows[id]
+    if not row or missionClaimed[id] or missionValue(id)<row.definition.goal then return end
+    missionClaimed[id]=true
+    awardXP(row.definition.reward)
+    awardUltra(150)
+    row.progress.Text="CLAIMED ✓"
+    message(row.definition.title.." COMPLETE!")
+end
+for id,row in pairs(missionRows) do
+    local claim=button(missionPanel,"CLAIM",UDim2.fromOffset(66,26),UDim2.new(1,-78,0,20),C.green)
+    claim.TextSize=11; claim.ZIndex=24
+    claim.Activated:Connect(function() claimMission(id); refreshMissions() end)
+end
+RunService.Heartbeat:Connect(function()
+    if running and not gameOver then refreshMissions() end
+end)
+
+-- Armory shows which weapon systems are actually unlocked in this run.
+local armoryPanel,armoryHeading=makeOverlayPanel("Armory","WEAPON ARMORY",500,390)
+local armoryRows={}
+local armoryItems={
+    {"Pistol","Always available","∞",C.ship},
+    {"RPG","Explosive rockets","R",C.orange},
+    {"Shotgun","Multi-pellet spread","S",C.gold},
+    {"Laser","Continuous aimed beam","L",Color3.fromRGB(70,255,255)},
+    {"Flamethrower","Close-range fire cone","F",C.orange},
+    {"Black Hole","Gravity bomb","B",C.purple},
+}
+for i,item in ipairs(armoryItems) do
+    local y=54+(i-1)*43
+    local row=make("Frame",{Size=UDim2.new(1,-30,0,37),Position=UDim2.fromOffset(15,y),
+        BackgroundColor3=Color3.fromRGB(18,25,48),BorderSizePixel=0,ZIndex=21},armoryPanel)
+    corner(row,7)
+    make("TextLabel",{Size=UDim2.new(.38,0,1,0),Position=UDim2.fromOffset(10,0),BackgroundTransparency=1,
+        Text=item[1],TextColor3=item[4],TextSize=14,Font=Enum.Font.GothamBold,
+        TextXAlignment=Enum.TextXAlignment.Left,ZIndex=22},row)
+    make("TextLabel",{Size=UDim2.new(.43,0,1,0),Position=UDim2.new(.38,0,0,0),BackgroundTransparency=1,
+        Text=item[2],TextColor3=C.white,TextSize=11,Font=Enum.Font.Gotham,ZIndex=22},row)
+    local state=make("TextLabel",{Size=UDim2.new(.18,-5,1,0),Position=UDim2.new(.82,0,0,0),BackgroundTransparency=1,
+        Text=item[3],TextColor3=C.green,TextSize=12,Font=Enum.Font.GothamBold,ZIndex=22},row)
+    armoryRows[item[1]]=state
+end
+local armoryClose=button(armoryPanel,"CLOSE",UDim2.fromOffset(130,34),UDim2.new(.5,-65,1,-44))
+armoryClose.ZIndex=23
+armoryClose.Activated:Connect(function()
+    armoryPanel.Visible=false
+    if not running then startPanel.Visible=true end
+end)
+armoryButton.Activated:Connect(function() startPanel.Visible=false; armoryPanel.Visible=true end)
+local function refreshArmory()
+    local unlocked={Pistol=true,RPG=(upgradeLevels.rpg or 0)>0,Shotgun=(upgradeLevels.shotgun or 0)>0,
+        Laser=laserUnlocked,Flamethrower=flamethrowerUnlocked,["Black Hole"]=blackHoleUnlocked}
+    for name,label in pairs(armoryRows) do
+        label.Text=unlocked[name] and "UNLOCKED ✓" or "LOCKED"
+        label.TextColor3=unlocked[name] and C.green or C.red
+    end
+end
+
+-- Settings that have visible, immediate effects.
+local settingsPanel,settingsHeading=makeOverlayPanel("SettingsPanel","GAME SETTINGS",420,270)
+local starsEnabled=true
+local reducedEffects=false
+local starToggle=button(settingsPanel,"STARFIELD: ON",UDim2.fromOffset(240,40),UDim2.new(.5,-120,0,70),C.blue)
+starToggle.ZIndex=22
+starToggle.Activated:Connect(function()
+    starsEnabled=not starsEnabled
+    starToggle.Text=starsEnabled and "STARFIELD: ON" or "STARFIELD: OFF"
+    for _,star in ipairs(stars) do star.ui.Visible=starsEnabled end
+end)
+local effectsToggle=button(settingsPanel,"REDUCED EFFECTS: OFF",UDim2.fromOffset(240,40),UDim2.new(.5,-120,0,122),C.purple)
+effectsToggle.ZIndex=22
+effectsToggle.Activated:Connect(function()
+    reducedEffects=not reducedEffects
+    effectsToggle.Text=reducedEffects and "REDUCED EFFECTS: ON" or "REDUCED EFFECTS: OFF"
+end)
+local settingsClose=button(settingsPanel,"CLOSE",UDim2.fromOffset(130,34),UDim2.new(.5,-65,1,-44))
+settingsClose.ZIndex=22
+settingsClose.Activated:Connect(function()
+    settingsPanel.Visible=false
+    if not running then startPanel.Visible=true end
+end)
+local settingsButton=button(startPanel,"SETTINGS",UDim2.fromOffset(150,30),UDim2.new(.5,-75,1,-48),C.purple)
+settingsButton.ZIndex=22
+settingsButton.Activated:Connect(function() startPanel.Visible=false; settingsPanel.Visible=true end)
+
+-- Avoid flooding the UI with floating damage text when reduced-effects mode is on.
+local rawFloatingText=floatingText
+floatingText=function(label: string,x: number,y: number,color: Color3)
+    if reducedEffects and rng:NextNumber()<.8 then return end
+    rawFloatingText(label,x,y,color)
+end
+
+-- Keep mission/armory panels synchronized and reset only run-scoped claims.
+local previousStartGame2=startGame
+startGame=function()
+    previousStartGame2()
+    table.clear(missionClaimed)
+    missionPanel.Visible=false; armoryPanel.Visible=false; settingsPanel.Visible=false
+    refreshMissions(); refreshArmory()
+end
+local previousUpdateHud2=updateHud
+updateHud=function()
+    previousUpdateHud2()
+    refreshArmory()
+end
+UIS.InputBegan:Connect(function(input,processed)
+    if processed then return end
+    if input.KeyCode==Enum.KeyCode.O and running then
+        settingsPanel.Visible=not settingsPanel.Visible
+        paused=settingsPanel.Visible
+    end
+end)
+refreshMissions()
+refreshArmory()
