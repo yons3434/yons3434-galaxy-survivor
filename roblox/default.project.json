@@ -1,0 +1,23 @@
+{
+  "name": "GalaxyDefender",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "GalaxyDefender": {
+        "$path": "src/shared"
+      }
+    },
+    "ServerScriptService": {
+      "GalaxyDefenderServer": {
+        "$path": "src/server"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "GalaxyDefenderClient": {
+          "$path": "src/client"
+        }
+      }
+    }
+  }
+}
